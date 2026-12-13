@@ -2,32 +2,37 @@ package search
 
 import (
 	"context"
+	"io/fs"
 	"path/filepath"
 	"strings"
-
-	"github.com/karrick/godirwalk"
 )
 
 func (s *Searcher) walk(ctx context.Context, root string, tasks chan<- task) error {
-	return godirwalk.Walk(root, &godirwalk.Options{
-		Callback: func(osPathname string, de *godirwalk.Dirent) error {
-			if de.IsDir() {
-				if s.shouldIgnore(osPathname, de.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-
-			if s.shouldProcess(osPathname, de.Name()) {
-				select {
-				case tasks <- task{path: osPathname}:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
+	return filepath.WalkDir(root, func(osPathname string, de fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if osPathname == root {
+			return nil
+		}
+		if de.IsDir() {
+			if s.shouldIgnore(osPathname, de.Name()) {
+				return filepath.SkipDir
 			}
 			return nil
-		},
-		Unsorted: true, // Performance boost
+		}
+
+		if s.shouldProcess(osPathname, de.Name()) {
+			select {
+			case tasks <- task{path: osPathname}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
 	})
 }
 
@@ -36,7 +41,7 @@ func (s *Searcher) shouldIgnore(path, name string) bool {
 		return true
 	}
 	for _, ignore := range s.Ignore {
-		if strings.Contains(path, ignore) {
+		if ignore != "" && strings.Contains(path, ignore) {
 			return true
 		}
 	}
@@ -50,9 +55,16 @@ func (s *Searcher) shouldProcess(path, name string) bool {
 	if len(s.Extensions) == 0 {
 		return true
 	}
-	ext := filepath.Ext(name)
+	ext := strings.ToLower(filepath.Ext(name))
 	for _, e := range s.Extensions {
-		if ext == e {
+		norm := strings.ToLower(strings.TrimSpace(e))
+		if norm == "" {
+			continue
+		}
+		if !strings.HasPrefix(norm, ".") {
+			norm = "." + norm
+		}
+		if ext == norm {
 			return true
 		}
 	}

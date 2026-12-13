@@ -32,9 +32,59 @@ func (s *Searcher) regexWorker(ctx context.Context, pattern *regexp.Regexp, lite
 			continue
 		}
 
+		if s.SkipBinary {
+			var probe [512]byte
+			n, _ := file.Read(probe[:])
+			if n > 0 && bytes.IndexByte(probe[:n], 0) >= 0 {
+				file.Close()
+				continue
+			}
+			_, _ = file.Seek(0, 0)
+		}
+
 		scanner := bufio.NewScanner(file)
 		buf := bufferPool.Get().([]byte)
 		scanner.Buffer(buf, len(buf))
+
+		if s.ContextLines > 0 && !s.FilesOnly {
+			var allLines []string
+			for scanner.Scan() {
+				allLines = append(allLines, scanner.Text())
+			}
+			file.Close()
+			bufferPool.Put(buf)
+
+			for idx, lineStr := range allLines {
+				lineBytes := []byte(lineStr)
+				if len(literalBytes) > 0 && !bytes.Contains(lineBytes, literalBytes) {
+					continue
+				}
+				if pattern.Match(lineBytes) {
+					startBefore := idx - s.ContextLines
+					if startBefore < 0 {
+						startBefore = 0
+					}
+					endAfter := idx + 1 + s.ContextLines
+					if endAfter > len(allLines) {
+						endAfter = len(allLines)
+					}
+					before := append([]string(nil), allLines[startBefore:idx]...)
+					after := append([]string(nil), allLines[idx+1:endAfter]...)
+					select {
+					case results <- Match{
+						Path:    t.path,
+						LineNum: idx + 1,
+						Text:    lineBytes,
+						Before:  before,
+						After:   after,
+					}:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+			}
+			continue
+		}
 
 		lineNum := 0
 		for scanner.Scan() {
@@ -57,6 +107,9 @@ func (s *Searcher) regexWorker(ctx context.Context, pattern *regexp.Regexp, lite
 					file.Close()
 					bufferPool.Put(buf)
 					return ctx.Err()
+				}
+				if s.FilesOnly {
+					break
 				}
 			}
 		}
